@@ -315,16 +315,22 @@ end
 M.getContext = getContext
 
 -- ---------------------------------------------------------------------------
--- Cell constraints (optional): even/odd cells and Kropki dots.
+-- Cell constraints (optional): even/odd cells, and relations between two
+-- cells (Kropki dots, XV marks, anti-knight and anti-king rules).
 --
 --   cons = {
 --     allowed = { [idx] = mask },   -- digits a cell may hold (even/odd cells)
---     pairs   = { { a = idx, b = idx, rel = "white" | "black" | "none" } },
+--     pairs   = { { a = idx, b = idx, rel = <relation> } },
 --   }
 --
--- idx = (r - 1) * n + c. "white": the two digits are consecutive; "black":
--- one is double the other; "none": neither (a Kropki grid that shows every
--- dot also says something where it shows none). Passed as opts.cons to
+-- idx = (r - 1) * n + c. Relations (all symmetric):
+--   "white": the two digits are consecutive; "black": one is double the
+--   other; "none": neither (a Kropki grid that shows every dot also says
+--   something where it shows none); "nonconsec": not consecutive (a
+--   Consecutive grid that shows every white dot);
+--   "x": they add up to 10; "v": to 5; "xv_none": to neither;
+--   "diff": they differ (two cells a knight's or a king's move apart).
+-- Passed as opts.cons to
 -- solve / nextStep / nextPlacement, as `cons` to digState and createPuzzle,
 -- and carried by the states. Without it the solver behaves exactly as before.
 --
@@ -332,8 +338,9 @@ M.getContext = getContext
 --   * a cell starts with only its allowed digits;
 --   * placing d in a cell strikes from its pair partners every digit the
 --     relation rules out next to d (part of place(), like the peers);
---   * the "kropki" technique (tier SINGLES): a candidate of a dotted cell
---     with no compatible candidate left in its partner goes.
+--   * the "kropki" technique (tier SINGLES): a candidate of a paired cell
+--     with no compatible candidate left in its partner goes (named for the
+--     dots; a game names it for its own rule in its hints).
 -- ---------------------------------------------------------------------------
 
 local REL_CACHE = {}
@@ -341,20 +348,27 @@ local REL_CACHE = {}
 -- REL[rel][d] = mask of the digits e ~= d that may sit next to d.
 local function relMasks(n)
     if REL_CACHE[n] then return REL_CACHE[n] end
-    local rel = { white = {}, black = {}, none = {} }
-    for d = 1, n do
-        local w, b, x = 0, 0, 0
-        for e = 1, n do
-            if e ~= d then
-                local m = lshift(1, e - 1)
-                local is_w = (e == d + 1 or e == d - 1)
-                local is_b = (e == 2 * d or d == 2 * e)
-                if is_w then w = bor(w, m) end
-                if is_b then b = bor(b, m) end
-                if not is_w and not is_b then x = bor(x, m) end
+    local tests = {
+        white     = function(d, e) return e == d + 1 or e == d - 1 end,
+        black     = function(d, e) return e == 2 * d or d == 2 * e end,
+        nonconsec = function(d, e) return e ~= d + 1 and e ~= d - 1 end,
+        x         = function(d, e) return d + e == 10 end,
+        v         = function(d, e) return d + e == 5 end,
+        xv_none   = function(d, e) return d + e ~= 10 and d + e ~= 5 end,
+        diff      = function() return true end,
+    }
+    tests.none = function(d, e) return not tests.white(d, e) and not tests.black(d, e) end
+    local rel = {}
+    for name, test in pairs(tests) do
+        local t = {}
+        for d = 1, n do
+            local m = 0
+            for e = 1, n do
+                if e ~= d and test(d, e) then m = bor(m, lshift(1, e - 1)) end
             end
+            t[d] = m
         end
-        rel.white[d], rel.black[d], rel.none[d] = w, b, x
+        rel[name] = t
     end
     REL_CACHE[n] = rel
     return rel

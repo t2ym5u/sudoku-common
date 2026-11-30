@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.14.0] - 2026-11-30
+
+### Added
+- Pair relations `nonconsec` (Consecutive grids that show every white
+  dot), `x` / `v` / `xv_none` (XV grids: sum 10, sum 5, neither) and `diff`
+  (anti-knight, anti-king), beside Kropki's `white` / `black` / `none`.
+- `puzzle_generator.fillWithDiffPairs(n, box_rows, box_cols, pairs, randInt,
+  max_restarts)`: a solved grid whose paired cells differ (the rule binds
+  the solution, unlike dots read off it). Units of fewer than n cells only
+  keep their digits apart in the fill.
+- `BaseScreen:techniqueLabel(technique)`: how a hint names a technique; a
+  game overrides it to name its own marks for the solver's pair step.
+
 ## [1.13.0] - 2026-11-30
 
 ### Added

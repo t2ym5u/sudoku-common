@@ -391,11 +391,18 @@ function BaseScreen:describeHintReason(step, prereq, cell)
         local candidate = prereq[_idx]
         if not hardest or candidate.tier > hardest.tier then hardest = candidate end
     end
-    local label = hardest and TECHNIQUE_LABELS[hardest.technique]
+    local label = hardest and self:techniqueLabel(hardest.technique)
     if label then
         msg = msg .. " " .. T(_("You need %1 first."), label)
     end
     return msg
+end
+
+-- How a hint names a technique. The solver's "kropki" step serves every
+-- relation between two cells: a game with marks or rules of its own
+-- overrides this to name them.
+function BaseScreen:techniqueLabel(technique)
+    return TECHNIQUE_LABELS[technique]
 end
 
 function BaseScreen:onHint()

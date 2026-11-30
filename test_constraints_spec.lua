@@ -8,10 +8,21 @@ local PG = require("puzzle_generator")
 
 local N = 9
 
+-- Pair relations read off two digits, per kind of grid; nil = no pair.
+local RELATIONS = {
+    -- Kropki: white beats black for 1-2, "none" where neither holds.
+    kropki = function(a, b)
+        return (math.abs(a - b) == 1) and "white" or (a == 2 * b or b == 2 * a) and "black" or "none"
+    end,
+    consecutive = function(a, b) return math.abs(a - b) == 1 and "white" or "nonconsec" end,
+    xv = function(a, b) return a + b == 10 and "x" or a + b == 5 and "v" or "xv_none" end,
+}
+
 -- Constraints read off a solved grid: `marks` random cells get their parity
--- (allowed mask), and every pair of side-by-side cells gets its Kropki
--- relation (white beats black for 1-2, "none" where neither holds).
-local function consFrom(sol, marks, with_dots, randInt)
+-- (allowed mask); with `kind`, every pair of side-by-side cells gets its
+-- relation (RELATIONS), or, for "knight", every pair a knight's move apart
+-- gets "diff".
+local function consFrom(sol, marks, kind, randInt)
     local cons = { allowed = {}, pairs = {} }
     if marks and marks > 0 then
         local cells = {}
@@ -30,15 +41,24 @@ local function consFrom(sol, marks, with_dots, randInt)
             cons.allowed[idx] = sol[r][c] % 2 == 0 and even or odd
         end
     end
-    if with_dots then
+    if kind == "knight" then
+        for r = 1, N do
+            for c = 1, N do
+                for _, d in ipairs({ { 1, 2 }, { 2, 1 }, { 1, -2 }, { 2, -1 } }) do
+                    local r2, c2 = r + d[1], c + d[2]
+                    if r2 <= N and c2 >= 1 and c2 <= N then
+                        cons.pairs[#cons.pairs + 1] = { a = (r - 1) * N + c, b = (r2 - 1) * N + c2, rel = "diff" }
+                    end
+                end
+            end
+        end
+    elseif kind then
         for r = 1, N do
             for c = 1, N do
                 for _, d in ipairs({ { 0, 1 }, { 1, 0 } }) do
                     local r2, c2 = r + d[1], c + d[2]
                     if r2 <= N and c2 <= N then
-                        local a, b = sol[r][c], sol[r2][c2]
-                        local rel = (math.abs(a - b) == 1) and "white"
-                            or (a == 2 * b or b == 2 * a) and "black" or "none"
+                        local rel = RELATIONS[kind](sol[r][c], sol[r2][c2])
                         cons.pairs[#cons.pairs + 1] = { a = (r - 1) * N + c, b = (r2 - 1) * N + c2, rel = rel }
                     end
                 end
@@ -129,6 +149,12 @@ describe("logic_solver cell constraints", function()
         assert.are.equal("2", digits(rel.black[1]))
         assert.are.equal("1,2,3,4,5,9", digits(rel.none[7]))
         assert.are.equal("", digits(rel.black[5]))
+        assert.are.equal("1,2,6,7,8,9", digits(rel.nonconsec[4]))
+        assert.are.equal("7", digits(rel.x[3]))
+        assert.are.equal("", digits(rel.x[5]))
+        assert.are.equal("1", digits(rel.v[4]))
+        assert.are.equal("2,3,5,6,7,8", digits(rel.xv_none[1]))
+        assert.are.equal("1,2,3,4,6,7,8,9", digits(rel.diff[5]))
     end)
 
     it("an even cell never takes an odd digit", function()
@@ -144,7 +170,7 @@ describe("logic_solver cell constraints", function()
         for seed = 1, 6 do
             local sol = solved(seed)
             math.randomseed(seed * 7)
-            local cons = consFrom(sol, 25, seed % 2 == 0, math.random)
+            local cons = consFrom(sol, 25, seed % 2 == 0 and "kropki" or nil, math.random)
             -- Strip all but a few clues: the solver goes as far as it can.
             local p = {}
             for r = 1, N do p[r] = {} for c = 1, N do
@@ -165,7 +191,7 @@ describe("logic_solver cell constraints", function()
 
     it("the kropki technique fires, at the singles' tier", function()
         local sol = solved(3)
-        local cons = consFrom(sol, 0, true)
+        local cons = consFrom(sol, 0, "kropki")
         local p = {}
         for r = 1, N do p[r] = {} for c = 1, N do p[r][c] = 0 end end
         p[5][5] = sol[5][5]
@@ -185,7 +211,7 @@ describe("logic_solver cell constraints", function()
 
     it("otherSolution respects the dots", function()
         local sol = solved(5)
-        local cons = consFrom(sol, 0, true)
+        local cons = consFrom(sol, 0, "kropki")
         -- Full grid minus one cell: with the dots, the cell's digit is the
         -- only one, and the search agrees.
         local p = {}
@@ -204,9 +230,14 @@ describe("createPuzzle with cell constraints", function()
             local with, without = 0, 0
             for seed = 1, seeds do
                 local sol = solved(seed)
+                if kind == "knight" then
+                    -- The rule binds the solution too: fill it with the rule.
+                    math.randomseed(seed)
+                    sol = PG.fillWithDiffPairs(N, 3, 3, consFrom(sol, 0, "knight").pairs, math.random)
+                end
                 math.randomseed(seed * 13)
-                local cons = kind == "parity" and consFrom(sol, 30, false, math.random)
-                                              or consFrom(sol, 0, true)
+                local cons = kind == "parity" and consFrom(sol, 30, nil, math.random)
+                                              or consFrom(sol, 0, kind)
                 math.randomseed(seed)
                 local p = PG.createPuzzle(sol, d, N, 3, 3, nil, math.random, nil, cons)
                 -- Deducible with the constraints, within the level's tier.
@@ -229,5 +260,17 @@ describe("createPuzzle with cell constraints", function()
 
     it("Kropki dots: deducible, unique, fewer clues", function()
         check("kropki", { "easy", "hard" }, 3)
+    end)
+
+    it("Consecutive (every white dot shown): deducible, unique, fewer clues", function()
+        check("consecutive", { "easy", "hard" }, 3)
+    end)
+
+    it("XV (every mark shown): deducible, unique, fewer clues", function()
+        check("xv", { "easy", "hard" }, 3)
+    end)
+
+    it("anti-knight: deducible, unique, fewer clues", function()
+        check("knight", { "easy", "hard" }, 3)
     end)
 end)

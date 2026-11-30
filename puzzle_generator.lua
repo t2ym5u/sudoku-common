@@ -147,10 +147,12 @@ local function fillBoardOnce(grid, n, box_rows, box_cols, cell_region_list, rand
         local best_free = free[best]
         -- Every unit must still have room for each of its missing digits; and
         -- a digit with a single place left in a unit is as forced as a cell
-        -- with a single digit left, so branch on it the same way.
+        -- with a single digit left, so branch on it the same way. A unit of
+        -- fewer than n cells (two cells that must differ, see
+        -- fillWithDiffPairs) only keeps its digits apart.
         for u = 1, num_units do
             local m = used[u]
-            if m ~= full_mask then
+            if m ~= full_mask and #unit_cells[u] >= n then
                 local once, twice = m, m
                 for _, idx in ipairs(unit_cells[u]) do
                     if value[idx] == 0 then
@@ -247,6 +249,20 @@ local function tryFillBoard(n, box_rows, box_cols, extra_regions, randInt, max_r
         end
     end
     return nil
+end
+
+-- A solved grid where, besides rows, columns and boxes, the two cells of
+-- each pair { a = idx, b = idx } differ (anti-knight, anti-king), or nil
+-- after `max_restarts` bounded tries. idx = (r - 1) * n + c.
+local function fillWithDiffPairs(n, box_rows, box_cols, pairs_list, randInt, max_restarts)
+    local regions = {}
+    for _, p in ipairs(pairs_list) do
+        regions[#regions + 1] = {
+            { r = math.floor((p.a - 1) / n) + 1, c = (p.a - 1) % n + 1 },
+            { r = math.floor((p.b - 1) / n) + 1, c = (p.b - 1) % n + 1 },
+        }
+    end
+    return tryFillBoard(n, box_rows, box_cols, regions, randInt, max_restarts)
 end
 
 local function countSolutionsSlow(grid, limit, n, box_rows, box_cols, cell_region_map)
@@ -887,6 +903,7 @@ end
 return {
     generateSolvedBoard = generateSolvedBoard,
     tryFillBoard        = tryFillBoard,
+    fillWithDiffPairs   = fillWithDiffPairs,
     countSolutions      = countSolutions,
     createPuzzle        = createPuzzle,
     -- For specs and audits (specs switch a floor off by setting
