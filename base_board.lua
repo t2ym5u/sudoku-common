@@ -306,6 +306,12 @@ function BaseBoard:getCages()
     return nil
 end
 
+-- Even/odd and Kropki variants override this with their cell constraints
+-- (see "Cell constraints" in logic_solver.lua), so hints reason with them.
+function BaseBoard:getConstraints()
+    return nil
+end
+
 -- Row, col of the first player-entered value that contradicts the solution,
 -- or nil. Hints must refuse to run while one exists: the solver would happily
 -- deduce from the wrong premise and hand out a confidently wrong answer.

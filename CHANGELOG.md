@@ -2,6 +2,36 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.13.0] - 2026-11-30
+
+### Added
+- `puzzle_generator.tryFillBoard(n, box_rows, box_cols, extra_regions,
+  randInt, max_restarts)`: a solved grid for the given regions, or nil
+  after `max_restarts` bounded tries. `generateSolvedBoard` searches to the
+  end when every bounded try fails, which never ends on regions that cannot
+  be filled; a variant whose regions change from game to game (irregular
+  sudoku) uses this instead.
+- `logic_solver`: optional cell constraints (`cons`): digits allowed per
+  cell (even/odd cells) and Kropki dots between side-by-side cells
+  (consecutive, double, or neither). A cell starts with its allowed digits,
+  placing a digit strikes what its dotted partners can no longer hold, and a
+  new technique, `kropki` (tier SINGLES), removes a candidate its partner
+  cannot sit next to. `otherSolution` respects them too. Passed as
+  `opts.cons` to `solve` / `nextStep` / `nextPlacement`, as `cons` to
+  `candidates`, `digState` and `createPuzzle`. Without them every grid,
+  rating and hint is unchanged (60 classic, 6x6 and Windoku puzzles compared
+  with 1.12.0, identical).
+- `createPuzzle(..., cons)`: digs against the constraints, with deeper
+  ratios (Easy 0.55, Medium 0.66, Hard 0.74 on 9x9) since the grid carries
+  information besides its clues.
+- `BaseBoard:getConstraints()` (nil by default) and hints that pass it to the
+  solver; the hint names the Kropki rule ("the dots between cells").
+
+### Fixed
+- The difficulty floor's "do the singles finish it?" test now runs the
+  singles' tier through `deduce`, so it counts the Kropki rule as basic;
+  without constraints it is the same test.
+
 ## [1.12.0] - 2026-11-24
 
 ### Added

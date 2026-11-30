@@ -226,6 +226,29 @@ local function fillBoard(grid, n, box_rows, box_cols, extra_regions, randInt)
     return fillBoardOnce(grid, n, box_rows, box_cols, list, randInt, math.huge)
 end
 
+-- Like fillBoard, but gives up after `max_restarts` bounded tries instead
+-- of searching to the end: returns the solved grid, or nil. For variants
+-- whose regions change from game to game (irregular sudoku), where a
+-- layout that cannot be filled must not hang the generator.
+local function tryFillBoard(n, box_rows, box_cols, extra_regions, randInt, max_restarts)
+    randInt = randInt or math.random
+    local list = { regions = extra_regions, of = {} }
+    for ri, region in ipairs(extra_regions) do
+        for _, cell in ipairs(region) do
+            local idx = (cell.r - 1) * n + cell.c
+            list.of[idx] = list.of[idx] or {}
+            table.insert(list.of[idx], ri)
+        end
+    end
+    local grid = emptyGrid(n)
+    for _ = 1, max_restarts or FILL_MAX_RESTARTS do
+        if fillBoardOnce(grid, n, box_rows, box_cols, list, randInt, FILL_NODE_LIMIT) then
+            return grid
+        end
+    end
+    return nil
+end
+
 local function countSolutionsSlow(grid, limit, n, box_rows, box_cols, cell_region_map)
     local solutions = 0
     local function search(cell)
@@ -487,6 +510,12 @@ end
 
 local DIG_RATIOS = { easy = 0.43, medium = 0.56, hard = 0.65, expert = nil }
 
+-- With cell constraints (even/odd cells, Kropki dots) the grid carries
+-- information besides its clues, so each level digs further: the clue
+-- counts the plain ratios give would leave the constraints with nothing to
+-- do. 9x9 only (the variants that use them).
+local CONS_DIG_RATIOS = { easy = 0.55, medium = 0.66, hard = 0.74, expert = nil }
+
 -- 16x16 Hard dug almost as deep as its ratio allows (about 92 clues of 256),
 -- and Expert could not remove a single clue more, even with FISH: both came
 -- out the very same grid (measured 2026-11-09). On 16x16 Hard therefore stops
@@ -557,7 +586,9 @@ local OTHER_SOLUTION_MAX_N = 12
 
 -- Steps the singles do not cover (cage_last_cell is a single for killer
 -- cages; createPuzzle never sees cages, listed for completeness).
-local SINGLES = { naked_single = true, hidden_single = true, cage_last_cell = true }
+-- The Kropki dot rule is as basic as a single (see logic_solver.lua).
+local SINGLES = { naked_single = true, hidden_single = true, cage_last_cell = true,
+                  kropki = true }
 
 local function nonSingleSteps(counts)
     local k = 0
@@ -584,7 +615,7 @@ end
 -- number of empty cells, and whether `floor` (nil: none) holds.
 -- report(fraction of `cells` examined) drives the progress bar.
 local function dig(puzzle, solved_grid, cells, n, box_rows, box_cols, extra_regions,
-                   tier_cap, removals, floor, report)
+                   tier_cap, removals, floor, report, cons)
     local total = n * n
 
     -- Each cell is asked once, in this order, "is the puzzle without it still
@@ -632,7 +663,7 @@ local function dig(puzzle, solved_grid, cells, n, box_rows, box_cols, extra_regi
             if puzzle[r][c] == 0 then removed = removed + 1 end
         end
     end
-    local ctx, kept = logic_solver.digState(n, box_rows, box_cols, extra_regions)
+    local ctx, kept = logic_solver.digState(n, box_rows, box_cols, extra_regions, cons)
     local order = {}
     local function tryRemove(cell)
         local row, col = cell.r, cell.c
@@ -664,18 +695,20 @@ local function dig(puzzle, solved_grid, cells, n, box_rows, box_cols, extra_regi
     -- (cheap) settle most cases: if they finish the grid, it does not.
     -- Also leaves in `rated` the puzzle's rating when it took one (nil: the
     -- singles finish it), for createPuzzle to rank a grid that misses.
-    local _, empty = logic_solver.digState(n, box_rows, box_cols, extra_regions)
+    local _, empty = logic_solver.digState(n, box_rows, box_cols, extra_regions, cons)
     local rated
     local function holds()
         rated = nil
         local st = logic_solver.stateWithClues(ctx, empty, puzzle)
-        logic_solver.deduceSingles(ctx, st)
+        -- deduce at the singles' tier: the sweep, plus the Kropki dot rule
+        -- when there are dots (without cell constraints, the sweep alone).
+        logic_solver.deduce(ctx, st, SINGLES_TIER)
         if st.unsolved == 0 then return false end
         -- Stuck on singles but solvable within tier_cap: at least one step
         -- beyond them is needed.
         if floor.steps <= 1 then return true end
         rated = logic_solver.solve(puzzle, n, box_rows, box_cols, extra_regions,
-                                   { max_tier = tier_cap })
+                                   { max_tier = tier_cap, cons = cons })
         return floorHolds(floor, rated.max_tier, nonSingleSteps(rated.counts))
     end
 
@@ -743,7 +776,11 @@ end
 -- max_tier can legitimately come out below tier_cap -- a 4x4 grid has no room
 -- for an X-Wing no matter how hard you dig -- so report it rather than pretend
 -- the label was achieved.
-local function createPuzzle(solved_grid, difficulty, n, box_rows, box_cols, extra_regions, randInt, on_progress)
+-- cons (optional): even/odd cells and Kropki dots, see "Cell constraints" in
+-- logic_solver.lua. The dig then asks whether the grid stays deducible with
+-- them, so it removes more clues than without; a grid dug this way needs
+-- them (and has one solution only with them).
+local function createPuzzle(solved_grid, difficulty, n, box_rows, box_cols, extra_regions, randInt, on_progress, cons)
     randInt = randInt or math.random
     local total    = n * n
     local tier_cap = logic_solver.DIFFICULTY_TIER[difficulty]
@@ -751,6 +788,9 @@ local function createPuzzle(solved_grid, difficulty, n, box_rows, box_cols, extr
     local ratio    = DIG_RATIOS[difficulty]
     if DIG_RATIOS_BY_SIZE[n] and DIG_RATIOS_BY_SIZE[n][difficulty] then
         ratio = DIG_RATIOS_BY_SIZE[n][difficulty]
+    end
+    if cons and CONS_DIG_RATIOS[difficulty] ~= nil then
+        ratio = CONS_DIG_RATIOS[difficulty]
     end
     local floor    = FLOORS[difficulty]
     -- Unknown difficulty strings fell back to "medium" before; keep that.
@@ -785,7 +825,7 @@ local function createPuzzle(solved_grid, difficulty, n, box_rows, box_cols, extr
             and function(f) on_progress(b + s * f, 1) end
             or function() end
         local p, removed, ok, rating = dig(puzzle, solved_grid, cells, n, box_rows, box_cols,
-                                           extra_regions, tier_cap, removals, floor, report)
+                                           extra_regions, tier_cap, removals, floor, report, cons)
         if ok then
             best, best_removed, best_rating, met = p, removed, nil, true
             break
@@ -796,7 +836,7 @@ local function createPuzzle(solved_grid, difficulty, n, box_rows, box_cols, extr
             rating, key = nil, SINGLES_TIER * 10000
         else
             rating = rating or logic_solver.solve(p, n, box_rows, box_cols, extra_regions,
-                                                  { max_tier = tier_cap })
+                                                  { max_tier = tier_cap, cons = cons })
             key = rating.max_tier * 10000 + nonSingleSteps(rating.counts)
         end
         if not best_key or key >= best_key then
@@ -832,7 +872,7 @@ local function createPuzzle(solved_grid, difficulty, n, box_rows, box_cols, extr
     if on_progress then on_progress(1, 1) end
 
     local rating = best_rating or logic_solver.solve(best, n, box_rows, box_cols, extra_regions,
-                                                     { max_tier = tier_cap })
+                                                     { max_tier = tier_cap, cons = cons })
     return best, {
         tier_cap  = tier_cap,
         max_tier  = rating.max_tier,
@@ -846,6 +886,7 @@ end
 
 return {
     generateSolvedBoard = generateSolvedBoard,
+    tryFillBoard        = tryFillBoard,
     countSolutions      = countSolutions,
     createPuzzle        = createPuzzle,
     -- For specs and audits (specs switch a floor off by setting

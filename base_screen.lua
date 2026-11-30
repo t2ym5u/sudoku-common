@@ -129,6 +129,7 @@ local TECHNIQUE_LABELS = {
     x_wing            = _("an X-Wing"),
     swordfish         = _("a Swordfish"),
     xy_wing           = _("an XY-Wing"),
+    kropki            = _("the dots between cells"),
 }
 
 -- ---------------------------------------------------------------------------
@@ -411,7 +412,8 @@ function BaseScreen:onHint()
 
     local step, prereq, reason = logic_solver.nextPlacement(
         board:getWorkingGrid(), board.n, board.box_rows, board.box_cols,
-        board:getExtraRegions(), { cages = board:getCages() })
+        board:getExtraRegions(), { cages = board:getCages(),
+                                   cons = board.getConstraints and board:getConstraints() or nil })
 
     if not step then
         self.hint_cell = nil

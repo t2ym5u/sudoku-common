@@ -315,6 +315,72 @@ end
 M.getContext = getContext
 
 -- ---------------------------------------------------------------------------
+-- Cell constraints (optional): even/odd cells and Kropki dots.
+--
+--   cons = {
+--     allowed = { [idx] = mask },   -- digits a cell may hold (even/odd cells)
+--     pairs   = { { a = idx, b = idx, rel = "white" | "black" | "none" } },
+--   }
+--
+-- idx = (r - 1) * n + c. "white": the two digits are consecutive; "black":
+-- one is double the other; "none": neither (a Kropki grid that shows every
+-- dot also says something where it shows none). Passed as opts.cons to
+-- solve / nextStep / nextPlacement, as `cons` to digState and createPuzzle,
+-- and carried by the states. Without it the solver behaves exactly as before.
+--
+-- What the solver does with them, all of it sound for every solution:
+--   * a cell starts with only its allowed digits;
+--   * placing d in a cell strikes from its pair partners every digit the
+--     relation rules out next to d (part of place(), like the peers);
+--   * the "kropki" technique (tier SINGLES): a candidate of a dotted cell
+--     with no compatible candidate left in its partner goes.
+-- ---------------------------------------------------------------------------
+
+local REL_CACHE = {}
+
+-- REL[rel][d] = mask of the digits e ~= d that may sit next to d.
+local function relMasks(n)
+    if REL_CACHE[n] then return REL_CACHE[n] end
+    local rel = { white = {}, black = {}, none = {} }
+    for d = 1, n do
+        local w, b, x = 0, 0, 0
+        for e = 1, n do
+            if e ~= d then
+                local m = lshift(1, e - 1)
+                local is_w = (e == d + 1 or e == d - 1)
+                local is_b = (e == 2 * d or d == 2 * e)
+                if is_w then w = bor(w, m) end
+                if is_b then b = bor(b, m) end
+                if not is_w and not is_b then x = bor(x, m) end
+            end
+        end
+        rel.white[d], rel.black[d], rel.none[d] = w, b, x
+    end
+    REL_CACHE[n] = rel
+    return rel
+end
+M.relMasks = relMasks
+
+-- The form the solver reads: of[idx] = list of { partner, masks } (the
+-- relation is symmetric), allowed as given. Prepared once per cons table.
+local function prepCons(n, cons)
+    if not cons then return nil end
+    if cons._prep then return cons._prep end
+    local rel = relMasks(n)
+    local of = {}
+    for _, p in ipairs(cons.pairs or {}) do
+        local masks = assert(rel[p.rel], "unknown relation " .. tostring(p.rel))
+        of[p.a] = of[p.a] or {}
+        of[p.b] = of[p.b] or {}
+        of[p.a][#of[p.a] + 1] = { p.b, masks }
+        of[p.b][#of[p.b] + 1] = { p.a, masks }
+    end
+    cons._prep = { of = of, allowed = cons.allowed }
+    return cons._prep
+end
+M.prepConstraints = prepCons
+
+-- ---------------------------------------------------------------------------
 -- Solver state
 -- ---------------------------------------------------------------------------
 
@@ -377,7 +443,39 @@ local function place(ctx, st, idx, digit)
             end
         end
     end
+    local cons = st.cons
+    if cons and not st.broken then
+        local pairs_here = cons.of[idx]
+        if pairs_here then
+            for k = 1, #pairs_here do
+                local j, ok = pairs_here[k][1], pairs_here[k][2][digit]
+                local vj = value[j]
+                if vj ~= 0 then
+                    if band(ok, lshift(1, vj - 1)) == 0 then
+                        st.broken = true
+                        return false
+                    end
+                else
+                    local gone = band(cand[j], bnot(ok))
+                    while gone ~= 0 do
+                        local gm = band(gone, -gone)
+                        gone = band(gone, gone - 1)
+                        eliminate(ctx, st, j, LOW_DIGIT[gm])
+                    end
+                    if st.broken then return false end
+                end
+            end
+        end
+    end
     return not st.broken
+end
+
+-- Restricts a fresh state's candidates to each cell's allowed digits.
+local function applyAllowed(st, cons)
+    if not (cons and cons.allowed) then return end
+    for idx, mask in pairs(cons.allowed) do
+        st.cand[idx] = band(st.cand[idx], mask)
+    end
 end
 
 -- Skipping work that cannot find anything new. The generator's test states
@@ -394,13 +492,16 @@ local function unitIdle(st, key, u)
 end
 
 -- Returns the state, or nil if the given grid is already self-contradictory.
-local function newState(ctx, grid)
+-- cons (optional): see "Cell constraints".
+local function newState(ctx, grid, cons)
     local n  = ctx.n
     local st = { value = {}, cand = {}, unsolved = ctx.cells, broken = false }
     for idx = 1, ctx.cells do
         st.value[idx] = 0
         st.cand[idx]  = ctx.full_mask
     end
+    st.cons = prepCons(n, cons)
+    applyAllowed(st, st.cons)
     for r = 1, n do
         for c = 1, n do
             local v = grid[r][c]
@@ -1125,6 +1226,52 @@ local function cageUnitSums(ctx, st)
     return nil
 end
 
+-- Kropki dots (with cons only): a candidate of a dotted cell that no
+-- candidate (or the digit) of its partner can sit next to goes. One cell's
+-- eliminations per step.
+local function kropkiPairs(ctx, st)
+    local cons = st.cons
+    if not cons then return nil end
+    local value, cand = st.value, st.cand
+    for idx = 1, ctx.cells do
+        local pairs_here = cons.of[idx]
+        if pairs_here and value[idx] == 0 then
+            local keep = cand[idx]
+            local partners = {}
+            for k = 1, #pairs_here do
+                local j, masks = pairs_here[k][1], pairs_here[k][2]
+                local other = value[j] ~= 0 and lshift(1, value[j] - 1) or cand[j]
+                local ds = keep
+                while ds ~= 0 do
+                    local m = band(ds, -ds)
+                    ds = band(ds, ds - 1)
+                    if band(masks[LOW_DIGIT[m]], other) == 0 then
+                        keep = band(keep, bnot(m))
+                        partners[#partners + 1] = j
+                    end
+                end
+            end
+            local gone = band(cand[idx], bnot(keep))
+            if gone ~= 0 then
+                local r, c = rc(ctx, idx)
+                local elims = {}
+                for _, d in ipairs(digitsOf(gone)) do
+                    elims[#elims + 1] = { r = r, c = c, digit = d }
+                end
+                local focus = { idx }
+                for _, j in ipairs(partners) do focus[#focus + 1] = j end
+                return {
+                    technique    = "kropki",
+                    tier         = M.TIER.SINGLES,
+                    eliminations = elims,
+                    focus        = cellList(ctx, focus),
+                }
+            end
+        end
+    end
+    return nil
+end
+
 -- Cheapest first, so the expensive subset/fish scans only run once the grid
 -- is genuinely stuck on singles -- which is also what makes the tier a fair
 -- description of the work a human has to do.
@@ -1134,6 +1281,8 @@ local TECHNIQUES = {
     { name = "cage_last_cell",    tier = M.TIER.SINGLES, fn = cageLastCell },
     { name = "cage_unit_sums",    tier = M.TIER.LOCKED,  fn = cageUnitSums },
     { name = "cage_combinations", tier = M.TIER.LOCKED,  fn = cageCombinations },
+    -- Returns nil at once without cell constraints (every classic grid).
+    { name = "kropki",            tier = M.TIER.SINGLES, fn = kropkiPairs },
     { name = "locked_candidates", tier = M.TIER.LOCKED,  fn = lockedCandidates },
     { name = "naked_pair",        tier = M.TIER.LOCKED,
       fn = function(ctx, st) return nakedSubset(ctx, st, 2, "naked_pair", M.TIER.LOCKED) end },
@@ -1199,7 +1348,7 @@ function M.solve(grid, n, box_rows, box_cols, extra_regions, opts)
     opts = opts or {}
     local max_tier = opts.max_tier or M.TIER.FISH
     local ctx = getContext(n, box_rows, box_cols, extra_regions)
-    local st  = newState(ctx, grid)
+    local st  = newState(ctx, grid, opts.cons)
     if not st then
         return { solved = false, max_tier = 0, counts = {}, unsolved = -1,
                  contradiction = true, steps = opts.trace and {} or nil }
@@ -1250,7 +1399,7 @@ end
 function M.nextStep(grid, n, box_rows, box_cols, extra_regions, opts)
     opts = opts or {}
     local ctx = getContext(n, box_rows, box_cols, extra_regions)
-    local st  = newState(ctx, grid)
+    local st  = newState(ctx, grid, opts.cons)
     if not st then return nil end
     st.cages = opts.cages
     return findStep(ctx, st, opts.max_tier or M.TIER.FISH)
@@ -1274,7 +1423,7 @@ end
 function M.nextPlacement(grid, n, box_rows, box_cols, extra_regions, opts)
     opts = opts or {}
     local ctx = getContext(n, box_rows, box_cols, extra_regions)
-    local st  = newState(ctx, grid)
+    local st  = newState(ctx, grid, opts.cons)
     if not st then return nil, nil, "contradiction" end
     st.cages = opts.cages
     if st.unsolved == 0 then return nil, nil, "complete" end
@@ -1293,9 +1442,9 @@ end
 
 -- Candidate digits per cell, as a grid of digit-arrays. Useful for a
 -- "fill in the pencil marks" helper and for explaining a hint.
-function M.candidates(grid, n, box_rows, box_cols, extra_regions)
+function M.candidates(grid, n, box_rows, box_cols, extra_regions, cons)
     local ctx = getContext(n, box_rows, box_cols, extra_regions)
-    local st  = newState(ctx, grid)
+    local st  = newState(ctx, grid, cons)
     local out = {}
     for r = 1, n do
         out[r] = {}
@@ -1334,14 +1483,17 @@ end
 -- Killer cages are not supported here (their techniques read st.cages).
 -- ---------------------------------------------------------------------------
 
--- Empty state on the given shape (no clue placed).
-function M.digState(n, box_rows, box_cols, extra_regions)
+-- Empty state on the given shape (no clue placed). cons (optional): see
+-- "Cell constraints"; states built from this one carry them.
+function M.digState(n, box_rows, box_cols, extra_regions, cons)
     local ctx = getContext(n, box_rows, box_cols, extra_regions)
     local st  = { value = {}, cand = {}, unsolved = ctx.cells, broken = false, lean = true }
     for idx = 1, ctx.cells do
         st.value[idx] = 0
         st.cand[idx]  = ctx.full_mask
     end
+    st.cons = prepCons(n, cons)
+    applyAllowed(st, st.cons)
     return ctx, st
 end
 
@@ -1389,7 +1541,26 @@ function M.stateWithClues(ctx, base, grid)
         end
     end
     local st = { value = value, cand = cand, unsolved = unsolved,
-                 broken = false, lean = true }
+                 broken = false, lean = true, cons = base.cons }
+    -- Dots next to the clues just written: what place() would have struck.
+    local cons = base.cons
+    if cons then
+        for idx = 1, ctx.cells do
+            local v = value[idx]
+            local pairs_here = cons.of[idx]
+            if v ~= 0 and pairs_here then
+                for k = 1, #pairs_here do
+                    local j, ok = pairs_here[k][1], pairs_here[k][2][v]
+                    if value[j] == 0 then
+                        cand[j] = band(cand[j], ok)
+                        if cand[j] == 0 then st.broken = true end
+                    elseif band(ok, lshift(1, value[j] - 1)) == 0 then
+                        st.broken = true
+                    end
+                end
+            end
+        end
+    end
     trackChanges(ctx, st)
     return st
 end
@@ -1446,11 +1617,11 @@ local function sweepSingles(ctx, st)
     end
 end
 
--- First technique after the singles (and the killer-only ones before
--- locked candidates, which never fire without cages).
+-- First technique after the singles (and the killer-only ones before it,
+-- which never fire without cages): the Kropki dots, then locked candidates.
 local FIRST_NON_SINGLE
 for i, tech in ipairs(TECHNIQUES) do
-    if tech.name == "locked_candidates" then FIRST_NON_SINGLE = i break end
+    if tech.name == "kropki" then FIRST_NON_SINGLE = i break end
 end
 
 -- Runs deduction within max_tier from st (mutated) until the grid is solved,
@@ -1499,6 +1670,7 @@ end
 -- each placement striking its digit from the peers. Module-level functions
 -- rather than closures, which LuaJIT does not compile.
 local os_nodes, os_budget = 0, 0
+local os_pairs = nil   -- the state's cons.of while otherSolution runs
 
 local function osAssign(peers, value, cand, i, d)
     local m = lshift(1, d - 1)
@@ -1514,6 +1686,20 @@ local function osAssign(peers, value, cand, i, d)
             cur = band(cur, keep)
             cand[p] = cur
             if cur == 0 and value[p] == 0 then return false end
+        end
+    end
+    local pairs_here = os_pairs and os_pairs[i]
+    if pairs_here then
+        for k = 1, #pairs_here do
+            local j, ok = pairs_here[k][1], pairs_here[k][2][d]
+            local vj = value[j]
+            if vj ~= 0 then
+                if band(ok, lshift(1, vj - 1)) == 0 then return false end
+            else
+                local cur = band(cand[j], ok)
+                cand[j] = cur
+                if cur == 0 then return false end
+            end
         end
     end
     return true
@@ -1608,6 +1794,7 @@ end
 
 function M.otherSolution(ctx, st, idx, digit, budget)
     os_nodes, os_budget = 0, budget
+    os_pairs = st.cons and st.cons.of or nil
     local others = band(st.cand[idx], bnot(lshift(1, digit - 1)))
     local undecided = false
     while others ~= 0 do
